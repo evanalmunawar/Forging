@@ -8,7 +8,7 @@ on:
 permissions:
   contents: write
 env:
-  CHANNEL: ${{ github.event_name == 'push' && 'dev' || 'stable' }}
+  FORGING_CHANNEL: ${{ github.event_name == 'push' && 'dev' || 'stable' }}
   VERSION: 0.1.${{ github.run_number }}
 jobs:
   build:
@@ -94,7 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$CHANNEL" = dev ]; then tag="v$VERSION-dev"; flag=--prerelease; skip=; else tag="v$VERSION"; flag=--latest; skip='--exclude=*-dev'; fi
+          if [ "$FORGING_CHANNEL" = dev ]; then tag="v$VERSION-dev"; flag=--prerelease; skip=; else tag="v$VERSION"; flag=--latest; skip='--exclude=*-dev'; fi
           prev=$(git describe --tags --abbrev=0 --match 'v*' $skip 2>/dev/null || true)
           git log --no-merges --pretty='- %s' -50 ${prev:+$prev..HEAD} > notes.md
           gh release create "$tag" dist/* $flag --target "$GITHUB_SHA" --title "Forging $tag" --notes-file notes.md
