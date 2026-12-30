@@ -17,7 +17,7 @@ android {
     }
     buildTypes.getByName("release") {
         signingConfig = signingConfigs.getByName("forging")
-        if (System.getenv("CHANNEL") == "dev") applicationIdSuffix = ".dev"
+        if (System.getenv("FORGING_CHANNEL") == "dev") applicationIdSuffix = ".dev"
     }
 }
 KTS
