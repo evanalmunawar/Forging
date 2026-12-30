@@ -1,8 +1,8 @@
 import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:gal/gal.dart';
 import 'engine.dart';
+import 'system.dart';
 
 const heat = [Color(0xFFB3261E), Color(0xFFFF7A1A), Color(0xFFFFD166)];
 
@@ -22,7 +22,10 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> {
-  var files = <XFile>[];
+  var files = <String>[];
+  var pdf = false;
+  var autoDelete = false;
+  var fromFolder = false;
   final results = <String>[];
   var format = 'jpg';
   var quality = 75.0;
@@ -30,34 +33,87 @@ class _HomeState extends State<Home> {
   var busy = false;
   var cancel = false;
 
+  List<String> get types => pdf ? ['pdf'] : ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'];
+  // Di Android, file pilihan satuan hanya salinan cache, jadi aslinya tidak bisa dihapus.
+  bool get canDelete => !Platform.isAndroid || fromFolder;
+  String name(String path) => path.split(RegExp(r'[/\\]')).last;
+
+  void use(List<String> paths, {required bool folder}) => setState(() {
+        files = paths; fromFolder = folder; results.clear(); done = 0;
+        if (!canDelete) autoDelete = false;
+      });
+
   Future<void> pick() async {
-    final picked = await openFiles(acceptedTypeGroups: const [
-      XTypeGroup(label: 'Gambar', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'], mimeTypes: ['image/*']),
+    final picked = await openFiles(acceptedTypeGroups: [
+      XTypeGroup(label: pdf ? 'PDF' : 'Gambar', extensions: types, mimeTypes: [pdf ? 'application/pdf' : 'image/*']),
     ]);
-    setState(() { files = picked; results.clear(); done = 0; });
+    use([for (final f in picked) f.path], folder: false);
+  }
+
+  Future<void> pickFolder() async {
+    if (!await askStorage()) return say('Izin akses file ditolak');
+    try {
+      final dir = await getDirectoryPath();
+      if (dir == null) return;
+      final found = [
+        await for (final f in Directory(dir).list())
+          if (f is File && types.contains(f.path.split('.').last.toLowerCase())) f.path
+      ]..sort();
+      use(found, folder: true);
+      if (found.isEmpty) say('Tidak ada file yang cocok di folder itu');
+    } catch (e) {
+      say('Folder tidak bisa dibuka: $e');
+    }
+  }
+
+  void say(String text) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   Future<void> start() async {
-    setState(() { busy = true; cancel = false; done = 0; results.clear(); });
-    for (final f in files) {
-      if (cancel || !mounted) break;
-      String line;
-      try {
-        final temp = Platform.isAndroid ? await Directory.systemTemp.createTemp() : null;
-        final r = await runJob({'input': f.path, 'out_dir': temp?.path ?? File(f.path).parent.path, 'format': format, 'quality': quality.round()});
-        if (r['error'] != null) throw r['error'] as String;
-        if (temp != null) {
-          await Gal.putImage(r['path'] as String);
-          await temp.delete(recursive: true);
-        }
-        String kb(Object? n) => '${((n as int) / 1024).round()} KB';
-        line = '${f.name}: ${kb(r['before'])} menjadi ${kb(r['after'])}';
-      } catch (e) {
-        line = '${f.name} gagal: $e';
-      }
-      if (mounted) setState(() { results.add(line); done++; });
+    if (!await askStorage()) return say('Izin akses file ditolak');
+    if (autoDelete) {
+      if (!mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Hapus file asli?'),
+          content: Text('${files.length} file asli akan dihapus permanen setelah hasilnya tersimpan.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Batal')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Hapus setelah proses')),
+          ],
+        ),
+      );
+      if (ok != true) return;
     }
-    if (mounted) setState(() => busy = false);
+    setState(() { busy = true; cancel = false; done = 0; results.clear(); });
+    try {
+      final out = await outputDir(pdf);
+      for (final path in List.of(files)) {
+        if (cancel) break;
+        await background('${done + 1} dari ${files.length}: ${name(path)}');
+        String line;
+        try {
+          final r = await runJob({'input': path, 'out_dir': out, 'format': pdf ? 'pdf' : format, 'quality': quality.round()});
+          if (r['error'] != null) throw r['error'] as String;
+          String kb(Object? n) => '${((n as int) / 1024).round()} KB';
+          line = '${name(path)}: ${kb(r['before'])} menjadi ${kb(r['after'])}';
+          if (autoDelete) await File(path).delete();
+        } catch (e) {
+          line = '${name(path)}: $e';
+        }
+        done++;
+        results.add(line);
+        if (mounted) setState(() {});
+      }
+      say('Hasil ada di $out');
+    } catch (e) {
+      say('Gagal: $e');
+    } finally {
+      await stopBackground();
+      if (mounted) setState(() { busy = false; if (autoDelete) files = []; });
+    }
   }
 
   @override
@@ -65,16 +121,33 @@ class _HomeState extends State<Home> {
         appBar: AppBar(title: const Text('Forging')),
         body: SafeArea(
           child: ListView(padding: const EdgeInsets.all(20), children: [
-            OutlinedButton(onPressed: busy ? null : pick, child: Text(files.isEmpty ? 'Pilih gambar' : '${files.length} gambar dipilih')),
+            SegmentedButton<bool>(
+              segments: const [ButtonSegment(value: false, label: Text('Gambar')), ButtonSegment(value: true, label: Text('Kompres PDF'))],
+              selected: {pdf},
+              onSelectionChanged: busy ? null : (s) { setState(() => pdf = s.first); use([], folder: false); },
+            ),
             const SizedBox(height: 20),
-            SegmentedButton<String>(
+            Row(children: [
+              Expanded(child: OutlinedButton(onPressed: busy ? null : pick, child: const Text('Pilih file'))),
+              const SizedBox(width: 12),
+              Expanded(child: OutlinedButton(onPressed: busy ? null : pickFolder, child: const Text('Pilih folder'))),
+            ]),
+            Text('${files.length} file dipilih'),
+            const SizedBox(height: 20),
+            if (!pdf) SegmentedButton<String>(
               segments: [for (final f in ['jpg', 'png', 'webp']) ButtonSegment(value: f, label: Text(f.toUpperCase()))],
               selected: {format},
               onSelectionChanged: busy ? null : (s) => setState(() => format = s.first),
             ),
             const SizedBox(height: 20),
-            Text(format == 'png' ? 'PNG disimpan tanpa mengurangi kualitas' : 'Kualitas ${quality.round()}'),
-            Slider(value: quality, min: 10, max: 100, onChanged: busy || format == 'png' ? null : (v) => setState(() => quality = v)),
+            Text(!pdf && format == 'png' ? 'PNG disimpan tanpa mengurangi kualitas' : 'Kualitas ${quality.round()}'),
+            Slider(value: quality, min: 10, max: 100, onChanged: busy || (!pdf && format == 'png') ? null : (v) => setState(() => quality = v)),
+            CheckboxListTile(
+              value: autoDelete,
+              title: const Text('Hapus file asli setelah berhasil'),
+              subtitle: canDelete ? null : const Text('Di Android hanya untuk mode folder'),
+              onChanged: busy || !canDelete ? null : (v) => setState(() => autoDelete = v!),
+            ),
             FilledButton(
               onPressed: busy ? () => setState(() => cancel = true) : files.isEmpty ? null : start,
               child: Text(busy ? 'Batalkan' : 'Proses'),
