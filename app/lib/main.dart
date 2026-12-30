@@ -67,7 +67,7 @@ class _HomeState extends State<Home> {
           child: ListView(padding: const EdgeInsets.all(20), children: [
             OutlinedButton(onPressed: busy ? null : pick, child: Text(files.isEmpty ? 'Pilih gambar' : '${files.length} gambar dipilih')),
             const SizedBox(height: 20),
-            SegmentedButton(
+            SegmentedButton<String>(
               segments: [for (final f in ['jpg', 'png', 'webp']) ButtonSegment(value: f, label: Text(f.toUpperCase()))],
               selected: {format},
               onSelectionChanged: busy ? null : (s) => setState(() => format = s.first),
