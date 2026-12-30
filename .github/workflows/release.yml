@@ -1,0 +1,98 @@
+# Push ke main = rilis dev. Tombol "Run workflow" = rilis stable.
+name: Release
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  CHANNEL: ${{ github.event_name == 'push' && 'dev' || 'stable' }}
+  VERSION: 0.1.${{ github.run_number }}
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-latest, target: android}
+          - {os: ubuntu-22.04, target: linux}
+          - {os: windows-latest, target: windows}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with: {channel: stable, cache: true}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target == 'android' && 'aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: native}
+      - name: Buat folder platform
+        working-directory: app
+        run: flutter create --platforms=${{ matrix.target }} --org id.my.evanalmunawar --project-name forging .
+
+      - if: matrix.target == 'android'
+        uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: 17}
+      - name: Build Android
+        if: matrix.target == 'android'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ runner.temp }}/forging.jks
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "::error::Secret keystore belum diisi"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          bash scripts/setup-android.sh
+          cargo install cargo-ndk --locked
+          (cd native && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/android/app/src/main/jniLibs build --release)
+          (cd app && flutter build apk --release --split-per-abi --build-name "$VERSION" --build-number ${{ github.run_number }})
+          mkdir dist
+          for f in app/build/app/outputs/flutter-apk/app-*-release.apk; do
+            abi=$(basename "$f" -release.apk); cp "$f" "dist/forging-${abi#app-}.apk"
+          done
+
+      - name: Build Linux
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+          (cd native && cargo build --release)
+          (cd app && flutter build linux --release --build-name "$VERSION")
+          cp native/target/release/libforging_image.so app/build/linux/x64/release/bundle/lib/
+          mkdir dist && tar -czf dist/forging-linux-x64.tar.gz -C app/build/linux/x64/release/bundle .
+
+      - name: Build Windows
+        if: matrix.target == 'windows'
+        run: |
+          (cd native && cargo build --release)
+          (cd app && flutter build windows --release --build-name "$VERSION")
+          cp native/target/release/forging_image.dll app/build/windows/x64/runner/Release/
+          mkdir dist && 7z a dist/forging-windows-x64.zip ./app/build/windows/x64/runner/Release/*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    needs: build # terbit hanya kalau semua platform sukses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: actions/download-artifact@v8
+        with: {path: dist, merge-multiple: true}
+      - name: Changelog dan rilis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$CHANNEL" = dev ]; then tag="v$VERSION-dev"; flag=--prerelease; skip=; else tag="v$VERSION"; flag=--latest; skip='--exclude=*-dev'; fi
+          prev=$(git describe --tags --abbrev=0 --match 'v*' $skip 2>/dev/null || true)
+          git log --no-merges --pretty='- %s' -50 ${prev:+$prev..HEAD} > notes.md
+          gh release create "$tag" dist/* $flag --target "$GITHUB_SHA" --title "Forging $tag" --notes-file notes.md
