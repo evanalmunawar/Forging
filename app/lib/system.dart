@@ -9,9 +9,9 @@ Future<bool> askStorage() async {
   return Permission.storage.request().isGranted;
 }
 
-Future<String> outputDir(bool pdf) async {
+Future<String> outputDir(String folder) async {
   final base = Platform.isAndroid ? '/storage/emulated/0' : Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME']!;
-  return (await Directory('$base/${pdf ? 'Documents' : 'Pictures'}/Forging').create(recursive: true)).path;
+  return (await Directory('$base/$folder/Forging').create(recursive: true)).path;
 }
 
 /// Di Android, layanan foreground menjaga proses tetap jalan saat pindah aplikasi.

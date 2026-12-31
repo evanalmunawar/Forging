@@ -1,3 +1,4 @@
+mod meta;
 mod pdf;
 
 use image::{codecs::{jpeg::JpegEncoder, png::{CompressionType, FilterType, PngEncoder}}, DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
@@ -18,6 +19,8 @@ fn process(json: &str) -> Result<String, String> {
     let before = fs::metadata(&job.input).map_err(|e| e.to_string())?.len();
     let same = Path::new(&job.input).extension().is_some_and(|x| x.eq_ignore_ascii_case(&job.format));
     if same && out.len() as u64 >= before { return Err("File sudah optimal, tidak disimpan ulang".into()); }
+
+    let out = if job.format == "pdf" { out } else { meta::finish(&job.input, out) };
 
     // File asli tidak pernah ditimpa.
     let stem = Path::new(&job.input).file_stem().and_then(|s| s.to_str()).unwrap_or("gambar");

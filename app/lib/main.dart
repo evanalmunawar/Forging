@@ -2,7 +2,9 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'engine.dart';
+import 'settings.dart';
 import 'system.dart';
+import 'video.dart';
 
 const heat = [Color(0xFFB3261E), Color(0xFFFF7A1A), Color(0xFFFFD166)];
 
@@ -23,7 +25,13 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   var files = <String>[];
-  var pdf = false;
+  var kind = 'gambar';
+  var vformat = 'mp4';
+  var small = false;
+  var part = 0.0;
+  bool get pdf => kind == 'pdf';
+  bool get video => kind == 'video';
+  bool get lossless => kind == 'gambar' && format == 'png';
   var autoDelete = false;
   var fromFolder = false;
   final results = <String>[];
@@ -33,7 +41,7 @@ class _HomeState extends State<Home> {
   var busy = false;
   var cancel = false;
 
-  List<String> get types => pdf ? ['pdf'] : ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'];
+  List<String> get types => video ? videoTypes : pdf ? ['pdf'] : ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'];
   // Di Android, file pilihan satuan hanya salinan cache, jadi aslinya tidak bisa dihapus.
   bool get canDelete => !Platform.isAndroid || fromFolder;
   String name(String path) => path.split(RegExp(r'[/\\]')).last;
@@ -45,7 +53,7 @@ class _HomeState extends State<Home> {
 
   Future<void> pick() async {
     final picked = await openFiles(acceptedTypeGroups: [
-      XTypeGroup(label: pdf ? 'PDF' : 'Gambar', extensions: types, mimeTypes: [pdf ? 'application/pdf' : 'image/*']),
+      XTypeGroup(label: kind, extensions: types, mimeTypes: [video ? 'video/*' : pdf ? 'application/pdf' : 'image/*']),
     ]);
     use([for (final f in picked) f.path], folder: false);
   }
@@ -87,15 +95,18 @@ class _HomeState extends State<Home> {
       );
       if (ok != true) return;
     }
+    final out = await resolveOutput(video ? 'Movies' : pdf ? 'Documents' : 'Pictures');
+    if (out == null) return;
     setState(() { busy = true; cancel = false; done = 0; results.clear(); });
     try {
-      final out = await outputDir(pdf);
       for (final path in List.of(files)) {
         if (cancel) break;
         await background('${done + 1} dari ${files.length}: ${name(path)}');
         String line;
         try {
-          final r = await runJob({'input': path, 'out_dir': out, 'format': pdf ? 'pdf' : format, 'quality': quality.round()});
+          final r = video
+              ? await runVideo(path, out, vformat, quality.round(), small, (p) { if (mounted) setState(() => part = p); })
+              : await runJob({'input': path, 'out_dir': out, 'format': pdf ? 'pdf' : format, 'quality': quality.round()});
           if (r['error'] != null) throw r['error'] as String;
           String kb(Object? n) => '${((n as int) / 1024).round()} KB';
           line = '${name(path)}: ${kb(r['before'])} menjadi ${kb(r['after'])}';
@@ -104,6 +115,7 @@ class _HomeState extends State<Home> {
           line = '${name(path)}: $e';
         }
         done++;
+        part = 0;
         results.add(line);
         if (mounted) setState(() {});
       }
@@ -118,13 +130,15 @@ class _HomeState extends State<Home> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Forging')),
+        appBar: AppBar(title: const Text('Forging'), actions: [
+          IconButton(icon: const Icon(Icons.settings), tooltip: 'Pengaturan', onPressed: busy ? null : () => showSettings(context)),
+        ]),
         body: SafeArea(
           child: ListView(padding: const EdgeInsets.all(20), children: [
-            SegmentedButton<bool>(
-              segments: const [ButtonSegment(value: false, label: Text('Gambar')), ButtonSegment(value: true, label: Text('Kompres PDF'))],
-              selected: {pdf},
-              onSelectionChanged: busy ? null : (s) { setState(() => pdf = s.first); use([], folder: false); },
+            SegmentedButton<String>(
+              segments: const [ButtonSegment(value: 'gambar', label: Text('Gambar')), ButtonSegment(value: 'pdf', label: Text('PDF')), ButtonSegment(value: 'video', label: Text('Video'))],
+              selected: {kind},
+              onSelectionChanged: busy ? null : (s) { setState(() => kind = s.first); use([], folder: false); },
             ),
             const SizedBox(height: 20),
             Row(children: [
@@ -134,14 +148,26 @@ class _HomeState extends State<Home> {
             ]),
             Text('${files.length} file dipilih'),
             const SizedBox(height: 20),
-            if (!pdf) SegmentedButton<String>(
+            if (video) ...[
+              SegmentedButton<String>(
+                segments: [for (final f in videoOutputs) ButtonSegment(value: f, label: Text(f.toUpperCase()))],
+                selected: {vformat},
+                onSelectionChanged: busy ? null : (s) => setState(() => vformat = s.first),
+              ),
+              SwitchListTile(
+                title: const Text('Ukuran kecil (lebih lama)'),
+                value: small,
+                onChanged: busy ? null : (v) => setState(() => small = v),
+              ),
+            ],
+            if (kind == 'gambar') SegmentedButton<String>(
               segments: [for (final f in ['jpg', 'png', 'webp']) ButtonSegment(value: f, label: Text(f.toUpperCase()))],
               selected: {format},
               onSelectionChanged: busy ? null : (s) => setState(() => format = s.first),
             ),
             const SizedBox(height: 20),
-            Text(!pdf && format == 'png' ? 'PNG disimpan tanpa mengurangi kualitas' : 'Kualitas ${quality.round()}'),
-            Slider(value: quality, min: 10, max: 100, onChanged: busy || (!pdf && format == 'png') ? null : (v) => setState(() => quality = v)),
+            Text(lossless ? 'PNG disimpan tanpa mengurangi kualitas' : 'Kualitas ${quality.round()}'),
+            Slider(value: quality, min: 10, max: 100, onChanged: busy || lossless ? null : (v) => setState(() => quality = v)),
             CheckboxListTile(
               value: autoDelete,
               title: const Text('Hapus file asli setelah berhasil'),
@@ -149,7 +175,7 @@ class _HomeState extends State<Home> {
               onChanged: busy || !canDelete ? null : (v) => setState(() => autoDelete = v!),
             ),
             FilledButton(
-              onPressed: busy ? () => setState(() => cancel = true) : files.isEmpty ? null : start,
+              onPressed: busy ? () { setState(() => cancel = true); if (video) cancelVideo(); } : files.isEmpty ? null : start,
               child: Text(busy ? 'Batalkan' : 'Proses'),
             ),
             const SizedBox(height: 16),
@@ -161,7 +187,7 @@ class _HomeState extends State<Home> {
                 color: Colors.white10,
                 child: AnimatedFractionallySizedBox(
                   duration: const Duration(milliseconds: 300),
-                  widthFactor: done / files.length,
+                  widthFactor: ((done + part) / files.length).clamp(0, 1),
                   heightFactor: 1,
                   child: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: heat))),
                 ),

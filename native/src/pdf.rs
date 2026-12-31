@@ -19,6 +19,17 @@ pub fn compress(input: &str, quality: u8) -> Result<Vec<u8>, String> {
             stream.set_content(out);
         }
     }
+    let info = match doc.trailer.get(b"Info").and_then(Object::as_reference) {
+        Ok(id) => id,
+        Err(_) => {
+            let id = doc.add_object(lopdf::Dictionary::new());
+            doc.trailer.set("Info", id);
+            id
+        }
+    };
+    if let Ok(dict) = doc.get_object_mut(info).and_then(Object::as_dict_mut) {
+        dict.set("Forging", Object::string_literal("Forging"));
+    }
     doc.prune_objects();
     doc.compress();
     let mut out = Vec::new();
