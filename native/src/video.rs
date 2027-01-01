@@ -32,17 +32,32 @@ pub fn transcode_mp4(
         .filter(|track| track.kind == TrackKind::Video)
         .collect();
     if video_tracks.len() != 1 {
-        return Err("Hanya video dengan satu track gambar yang didukung".into());
+        let entries = video_tracks
+            .iter()
+            .flat_map(|track| track.sample_entries.iter())
+            .map(|entry| String::from_utf8_lossy(&entry.fourcc.0).into_owned())
+            .collect::<Vec<_>>();
+        return Err(format!(
+            "Ditemukan {} track video dengan sample entry [{}]; didukung satu track video dengan satu sample entry avc1/avc3 ber-avcC valid",
+            video_tracks.len(),
+            entries.join(", ")
+        ));
     }
     let video_track = video_tracks[0].clone();
     validate_video_edit_list(&video_track.edit_list)?;
-    let entry = video_track
-        .sample_entries
-        .first()
-        .ok_or("Track video tidak memiliki konfigurasi codec")?;
-    if video_track.sample_entries.len() != 1 || entry.fourcc.0 != *b"avc1" {
-        return Err("Input harus MP4/MOV dengan satu track H.264 avc1".into());
+    let entries = &video_track.sample_entries;
+    if entries.len() != 1 || !matches!(&entries[0].fourcc.0, b"avc1" | b"avc3") {
+        let fourccs = entries
+            .iter()
+            .map(|entry| String::from_utf8_lossy(&entry.fourcc.0).into_owned())
+            .collect::<Vec<_>>();
+        return Err(format!(
+            "Track video memiliki {} sample entry [{}]; didukung satu avc1 atau avc3 dengan avcC valid",
+            entries.len(),
+            fourccs.join(", ")
+        ));
     }
+    let entry = &entries[0];
     let CodecConfig::Avc(avcc) = entry
         .codec_config
         .as_ref()
@@ -56,6 +71,15 @@ pub fn transcode_mp4(
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
+    if video_packets
+        .iter()
+        .any(|packet| packet.description_index != 1)
+    {
+        return Err(
+            "Track video memakai sample description selain 1; hanya satu konfigurasi avc1/avc3 yang didukung"
+                .into(),
+        );
+    }
     if video_packets.is_empty() || !video_packets[0].sync {
         return Err("Track video kosong atau tidak diawali frame keyframe".into());
     }
@@ -456,6 +480,26 @@ mod tests {
             .unwrap();
         }
         mux.finish().unwrap();
+        let avc3_input = root.join("source-avc3.mp4");
+        let mut avc3_bytes = std::fs::read(&input).unwrap();
+        let entry = avc3_bytes
+            .windows(4)
+            .position(|bytes| bytes == b"avc1")
+            .unwrap();
+        avc3_bytes[entry..entry + 4].copy_from_slice(b"avc3");
+        std::fs::write(&avc3_input, avc3_bytes).unwrap();
+        let avc3_output = root.join("output-avc3.mp4");
+        transcode_mp4(
+            avc3_input.to_str().unwrap(),
+            &avc3_output,
+            65,
+            false,
+            |_| {},
+        )
+        .unwrap();
+        let avc3_result = containr::mp4::Demuxer::open_path(&avc3_output).unwrap();
+        assert_eq!(avc3_result.tracks()[0].sample_entries[0].fourcc.0, *b"avc1");
+        drop(avc3_result);
         transcode_mp4(input.to_str().unwrap(), &output, 65, false, |_| {}).unwrap();
         let result = containr::mp4::Demuxer::open_path(&output).unwrap();
         assert_eq!(result.tracks().len(), 1);

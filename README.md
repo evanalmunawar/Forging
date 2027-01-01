@@ -6,7 +6,7 @@ Aplikasi pemrosesan file lokal berbasis Flutter + Rust. File pengguna tidak diun
 
 - Foto: kompresi dan konversi JPG, PNG, WebP.
 - PDF: kompresi stream dan gambar JPEG.
-- Video: engine H.264 murni Rust, tanpa FFmpeg; input MP4/MOV `avc1`, output MP4. Video dengan B-frame atau profil tidak didukung ditolak; edit list sederhana (satu edit media normal, opsional jeda kosong di awal) didukung. Track lain yang kompatibel disalin. H.264 dapat memiliki kewajiban lisensi paten saat distribusi.
+- Video: engine H.264 murni Rust, tanpa FFmpeg; input MP4/MOV H.264 (`avc1` atau `avc3`), output MP4. Video dengan B-frame atau profil tidak didukung ditolak; edit list sederhana (satu edit media normal, opsional jeda kosong di awal) didukung. HEVC, VP9, AV1, MKV/WebM, dan format lain belum didukung. Track lain yang kompatibel disalin. H.264 dapat memiliki kewajiban lisensi paten saat distribusi.
 - Android, Linux, Windows. Engine foto/PDF/video diunduh per modul lewat **Manajer Modul**; modul bisa dihapus untuk menghemat ruang.
 
 ## Struktur
