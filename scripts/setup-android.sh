@@ -7,7 +7,7 @@ if [[ "${FORGING_CHANNEL:-stable}" == dev ]]; then label=Forging-Dev; fi
 sed -i "s/android:label=\"forging\"/android:label=\"$label\"/" src/main/AndroidManifest.xml
 m=src/main/AndroidManifest.xml
 perms=""
-for p in MANAGE_EXTERNAL_STORAGE READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC POST_NOTIFICATIONS WAKE_LOCK INTERNET REQUEST_INSTALL_PACKAGES; do
+for p in MANAGE_EXTERNAL_STORAGE READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC POST_NOTIFICATIONS WAKE_LOCK INTERNET REQUEST_INSTALL_PACKAGES UPDATE_PACKAGES_WITHOUT_USER_ACTION; do
   perms+="<uses-permission android:name=\"android.permission.$p\"/>"
 done
 sed -i "s|<application|$perms\n    <application android:requestLegacyExternalStorage=\"true\"|" $m
@@ -55,12 +55,16 @@ class MainActivity : FlutterActivity() {
             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             throw IllegalStateException("Izinkan Forging memasang update, lalu tekan Update lagi")
         }
+        val installer = packageManager.packageInstaller
+        installer.mySessions.forEach { session ->
+            runCatching { installer.abandonSession(session.sessionId) }
+        }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(packageName)
+        params.setSize(apk.length())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
-        val installer = packageManager.packageInstaller
         val id = installer.createSession(params)
         installer.openSession(id).use { session ->
             FileInputStream(apk).use { input ->
