@@ -76,14 +76,14 @@ class _ModuleManagerPageState extends State<ModuleManagerPage> {
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(installed[module] == true
-                          ? 'Terpasang'
-                          : busy == module
-                              ? removing
-                                  ? 'Menghapus modul…'
-                                  : progress == null
-                                      ? 'Menyiapkan unduhan…'
-                                      : 'Mengunduh ${(progress! * 100).round()}%'
+                      Text(busy == module
+                          ? removing
+                              ? 'Menghapus modul…'
+                              : progress == null
+                                  ? 'Menyiapkan unduhan…'
+                                  : 'Mengunduh ${(progress! * 100).round()}%'
+                          : installed[module] == true
+                              ? 'Terpasang'
                               : 'Belum terpasang'),
                       if (busy == module) ...[
                         const SizedBox(height: 8),
@@ -100,11 +100,22 @@ class _ModuleManagerPageState extends State<ModuleManagerPage> {
                           height: 24,
                           child: CircularProgressIndicator())
                       : installed[module] == true
-                          ? IconButton(
-                              tooltip: 'Hapus modul ${module.name}',
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed:
-                                  busy == null ? () => act(module, true) : null)
+                          ? Row(mainAxisSize: MainAxisSize.min, children: [
+                              IconButton(
+                                tooltip: 'Unduh ulang modul ${module.name}',
+                                icon: const Icon(Icons.refresh),
+                                onPressed: busy == null
+                                    ? () => act(module, false)
+                                    : null,
+                              ),
+                              IconButton(
+                                tooltip: 'Hapus modul ${module.name}',
+                                icon: const Icon(Icons.delete_outline),
+                                onPressed: busy == null
+                                    ? () => act(module, true)
+                                    : null,
+                              ),
+                            ])
                           : FilledButton(
                               onPressed: busy == null
                                   ? () => act(module, false)
