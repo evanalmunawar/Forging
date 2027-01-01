@@ -1,4 +1,8 @@
-use std::{collections::HashMap, fs::File, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::File,
+    path::Path,
+};
 
 use containr::{
     edit::{EditEntry, EditList},
@@ -8,9 +12,23 @@ use containr::{
 use rusty_h264::{Decoder, Encoder, EncoderConfig, Preset};
 
 const MAX_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_B_FRAME_REORDER: usize = 16;
 
-/// Re-encodes ordinary MP4/MOV H.264 without FFmpeg, preserving compatible tracks.
-/// Inputs with B-frame timing or unsupported edit lists are refused.
+struct OutputCleanup<'a> {
+    path: &'a Path,
+    keep: bool,
+}
+
+impl Drop for OutputCleanup<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(self.path);
+        }
+    }
+}
+
+/// Re-encodes MP4/MOV H.264 without FFmpeg, preserving compatible tracks.
+/// B-frame presentation order is reconstructed from POC with a 16-frame reorder cap.
 pub fn transcode_mp4(
     input: &str,
     out: &Path,
@@ -25,6 +43,17 @@ pub fn transcode_mp4(
     if input_size > MAX_VIDEO_BYTES {
         return Err("Video terlalu besar untuk diproses".into());
     }
+    let target = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(out)
+        .map_err(|e| e.to_string())?;
+    let mut target = Some(target);
+    let mut cleanup = OutputCleanup {
+        path: out,
+        keep: false,
+    };
     let mut demux = Demuxer::open_path(input).map_err(|e| e.to_string())?;
     let video_tracks: Vec<&Track> = demux
         .tracks()
@@ -37,11 +66,7 @@ pub fn transcode_mp4(
             .flat_map(|track| track.sample_entries.iter())
             .map(|entry| String::from_utf8_lossy(&entry.fourcc.0).into_owned())
             .collect::<Vec<_>>();
-        return Err(format!(
-            "Ditemukan {} track video dengan sample entry [{}]; didukung satu track video dengan satu sample entry avc1/avc3 ber-avcC valid",
-            video_tracks.len(),
-            entries.join(", ")
-        ));
+        return Err(format!("Ditemukan {} track video dengan sample entry [{}]; didukung satu track video dengan satu sample entry avc1/avc3 ber-avcC valid", video_tracks.len(), entries.join(", ")));
     }
     let video_track = video_tracks[0].clone();
     validate_video_edit_list(&video_track.edit_list)?;
@@ -51,11 +76,7 @@ pub fn transcode_mp4(
             .iter()
             .map(|entry| String::from_utf8_lossy(&entry.fourcc.0).into_owned())
             .collect::<Vec<_>>();
-        return Err(format!(
-            "Track video memiliki {} sample entry [{}]; didukung satu avc1 atau avc3 dengan avcC valid",
-            entries.len(),
-            fourccs.join(", ")
-        ));
+        return Err(format!("Track video memiliki {} sample entry [{}]; didukung satu avc1 atau avc3 dengan avcC valid", entries.len(), fourccs.join(", ")));
     }
     let entry = &entries[0];
     let CodecConfig::Avc(avcc) = entry
@@ -75,143 +96,215 @@ pub fn transcode_mp4(
         .iter()
         .any(|packet| packet.description_index != 1)
     {
-        return Err(
-            "Track video memakai sample description selain 1; hanya satu konfigurasi avc1/avc3 yang didukung"
-                .into(),
-        );
+        return Err("Track video memakai sample description selain 1; hanya satu konfigurasi avc1/avc3 yang didukung".into());
     }
     if video_packets.is_empty() || !video_packets[0].sync {
         return Err("Track video kosong atau tidak diawali frame keyframe".into());
-    }
-    if video_packets.iter().any(|p| p.dts != Some(p.pts)) {
-        return Err("Video memakai B-frame; pemetaan timestamp aman belum tersedia".into());
     }
     let width = entry.video.ok_or("Ukuran video tidak tersedia")?.width as usize;
     let height = entry.video.ok_or("Ukuran video tidak tersedia")?.height as usize;
     if width == 0 || height == 0 || (width as u64) * (height as u64) * 3 / 2 > MAX_VIDEO_BYTES {
         return Err("Resolusi video tidak didukung".into());
     }
+    let all_packets: Vec<Packet> = demux
+        .packets()
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
 
-    let mut decoder = Decoder::new();
     let mut config = EncoderConfig::new(width, height);
     config.qp = (51 - (quality as u16 * 51 / 100)) as u8;
     config.lookahead = 0;
     config.scenecut = 0;
     config.preset = if small { Preset::Quality } else { Preset::Fast };
     let mut encoder = Encoder::new(config).map_err(|e| e.to_string())?;
-
-    let all_packets: Vec<Packet> = demux
-        .packets()
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
-    let first = *video_packets.first().ok_or("Track video kosong")?;
-    let first_data = demux.read_packet(&first).map_err(|e| e.to_string())?;
-    let first_frame = decoder
-        .decode(&avcc_to_annex_b(
-            &first_data,
-            nal_length_size,
-            &sps,
-            &pps,
-            true,
-        )?)
-        .map_err(|e| e.to_string())?
-        .ok_or("Frame H.264 pertama tidak dapat didekode")?;
-    let first_encoded = encoder.encode(&first_frame);
-    if first_encoded.is_empty() {
-        return Err("Encoder H.264 menahan frame pertama".into());
-    }
-    let (config_bytes, first_sample, _) = encoded_sample(&first_encoded)?;
-    if config_bytes.is_empty() {
-        return Err("Encoder H.264 tidak menghasilkan konfigurasi SPS/PPS".into());
-    }
-
-    let target = File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(out)
-        .map_err(|e| e.to_string())?;
-    let mut mux = Muxer::new(
-        target,
-        MuxOptions {
-            faststart: true,
-            movie_timescale: if video_track.edit_list.is_empty() {
-                MuxOptions::default().movie_timescale
-            } else {
-                video_track.edit_list.movie_timescale
-            },
-            ..MuxOptions::default()
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    mux.set_metadata(demux.metadata().to_vec())
-        .map_err(|e| e.to_string())?;
-    mux.set_chapters(demux.chapters().to_vec())
-        .map_err(|e| e.to_string())?;
+    let mut decoder = Decoder::new();
+    let mut queue = BTreeMap::new();
+    let mut mux: Option<Muxer<File>> = None;
     let mut ids = HashMap::new();
-    for track in demux.tracks() {
-        let mut spec = TrackSpec::copy_from(track).map_err(|e| e.to_string())?;
-        if track.id == video_track.id {
-            spec.sample_entry = SampleEntrySpec::Visual {
-                codec: VisualCodec::Avc,
-                config: config_bytes.clone(),
-                width: width as u16,
-                height: height as u16,
-            };
-        }
-        ids.insert(track.id, mux.add_track(spec).map_err(|e| e.to_string())?);
-    }
-
-    let total = all_packets.len().max(1) as f64;
+    let mut next_pts: Option<i64> = None;
+    let mut last_poc: Option<i32> = None;
+    let total = (video_packets.len()
+        + all_packets
+            .iter()
+            .filter(|p| p.track_id != video_track.id)
+            .count())
+    .max(1) as f64;
     let mut done = 0usize;
-    for packet in all_packets {
-        let id = *ids
-            .get(&packet.track_id)
-            .ok_or("Track output tidak ditemukan")?;
-        if packet.track_id == video_track.id {
-            let sample = if packet.index == first.index {
-                first_sample.clone()
-            } else {
-                let data = demux.read_packet(&packet).map_err(|e| e.to_string())?;
-                let frame = decoder
-                    .decode(&avcc_to_annex_b(&data, nal_length_size, &sps, &pps, false)?)
-                    .map_err(|e| e.to_string())?
-                    .ok_or("Frame H.264 tidak menghasilkan gambar")?;
-                let encoded = encoder.encode(&frame);
-                if encoded.is_empty() {
-                    return Err("Encoder H.264 menahan frame".into());
+    let movie_timescale = if video_track.edit_list.is_empty() {
+        MuxOptions::default().movie_timescale
+    } else {
+        video_track.edit_list.movie_timescale
+    };
+    let metadata = demux.metadata().to_vec();
+    let chapters = demux.chapters().to_vec();
+    let track_specs: Vec<_> = demux
+        .tracks()
+        .iter()
+        .map(|track| {
+            Ok((
+                track.id,
+                TrackSpec::copy_from(track).map_err(|e| e.to_string())?,
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    let mut emit = |packet: &Packet, frame: rusty_h264::YuvFrame| -> Result<(), String> {
+        let encoded = encoder.encode(&frame);
+        if encoded.is_empty() {
+            return Err("Encoder H.264 menahan frame".into());
+        }
+        let (avcc, sample, _) = encoded_sample(&encoded)?;
+        if packet.duration.unwrap_or(0) == 0
+            || next_pts.is_some_and(|expected| packet.pts != expected)
+        {
+            return Err("Timestamp video tidak kontigu; mux DTS=PTS tidak aman".into());
+        }
+        next_pts = Some(
+            packet
+                .pts
+                .checked_add(packet.duration.unwrap() as i64)
+                .ok_or("Timestamp video meluap")?,
+        );
+        if mux.is_none() {
+            if avcc.is_empty() {
+                return Err("Encoder H.264 tidak menghasilkan konfigurasi SPS/PPS".into());
+            }
+            let mut output = Muxer::new(
+                target.take().ok_or("Muxer target hilang")?,
+                MuxOptions {
+                    faststart: true,
+                    movie_timescale,
+                    ..MuxOptions::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            output
+                .set_metadata(metadata.clone())
+                .map_err(|e| e.to_string())?;
+            output
+                .set_chapters(chapters.clone())
+                .map_err(|e| e.to_string())?;
+            for (track_id, mut spec) in track_specs.iter().cloned() {
+                if track_id == video_track.id {
+                    spec.sample_entry = SampleEntrySpec::Visual {
+                        codec: VisualCodec::Avc,
+                        config: avcc.clone(),
+                        width: width as u16,
+                        height: height as u16,
+                    };
                 }
-                encoded_sample(&encoded)?.1
-            };
-            mux.write_packet(
+                ids.insert(track_id, output.add_track(spec).map_err(|e| e.to_string())?);
+            }
+            mux = Some(output);
+        }
+        let id = *ids
+            .get(&video_track.id)
+            .ok_or("Track output tidak ditemukan")?;
+        mux.as_mut()
+            .ok_or("Muxer belum siap")?
+            .write_packet(
                 id,
                 &PacketIn {
                     data: &sample,
                     pts: packet.pts,
-                    dts: packet.dts.unwrap_or(packet.pts),
+                    dts: packet.pts,
                     duration: packet.duration,
                     sync: is_idr(&sample),
                 },
             )
             .map_err(|e| e.to_string())?;
-        } else {
-            let bytes = demux.read_packet(&packet).map_err(|e| e.to_string())?;
-            mux.write_packet(
-                id,
-                &PacketIn {
-                    data: &bytes,
-                    pts: packet.pts,
-                    dts: packet.dts.unwrap_or(packet.pts),
-                    duration: packet.duration,
-                    sync: packet.sync,
-                },
-            )
-            .map_err(|e| e.to_string())?;
+        Ok(())
+    };
+    for (index, packet) in video_packets.iter().enumerate() {
+        if packet.sync {
+            while let Some((_, (queued_packet, frame))) = queue.pop_first() {
+                emit(queued_packet, frame)?;
+            }
+            last_poc = None;
+        }
+        let data = demux.read_packet(packet).map_err(|e| e.to_string())?;
+        let frame = decoder
+            .decode(&avcc_to_annex_b(
+                &data,
+                nal_length_size,
+                &sps,
+                &pps,
+                index == 0,
+            )?)
+            .map_err(|e| e.to_string())?
+            .ok_or("Frame H.264 tidak menghasilkan gambar")?;
+        let poc = decoder.last_poc();
+        if queue.insert(poc, (packet, frame)).is_some() {
+            return Err("POC H.264 duplikat; pairing timestamp tidak aman".into());
+        }
+        if queue.len() > MAX_B_FRAME_REORDER {
+            let (poc, (queued_packet, frame)) = queue.pop_first().ok_or("Antrean POC kosong")?;
+            ensure_poc_after(&mut last_poc, poc)?;
+            emit(queued_packet, frame)?;
         }
         done += 1;
-        progress(done as f64 / total);
+        progress(0.05 + done as f64 / total * 0.9);
+    }
+    while let Some((poc, (packet, frame))) = queue.pop_first() {
+        ensure_poc_after(&mut last_poc, poc)?;
+        emit(packet, frame)?;
+    }
+    drop(emit);
+    let mut mux = mux
+        .take()
+        .ok_or("Encoder H.264 tidak menghasilkan sampel")?;
+    for packet in all_packets.iter().filter(|p| p.track_id != video_track.id) {
+        let id = *ids
+            .get(&packet.track_id)
+            .ok_or("Track output tidak ditemukan")?;
+        let bytes = demux.read_packet(packet).map_err(|e| e.to_string())?;
+        mux.write_packet(
+            id,
+            &PacketIn {
+                data: &bytes,
+                pts: packet.pts,
+                dts: packet.dts.unwrap_or(packet.pts),
+                duration: packet.duration,
+                sync: packet.sync,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        done += 1;
+        progress(0.05 + done as f64 / total * 0.9);
     }
     mux.finish().map_err(|e| e.to_string())?;
+    cleanup.keep = true;
+    Ok(())
+}
+
+#[cfg(test)]
+fn bounded_poc_order(pocs: &[i32]) -> Result<Vec<usize>, String> {
+    let mut queue = BTreeMap::new();
+    let mut order = Vec::with_capacity(pocs.len());
+    for (index, &poc) in pocs.iter().enumerate() {
+        if queue.insert(poc, index).is_some() {
+            return Err("POC H.264 duplikat; pairing timestamp tidak aman".into());
+        }
+        if queue.len() > MAX_B_FRAME_REORDER {
+            order.push(queue.pop_first().ok_or("Antrean POC kosong")?.1);
+        }
+    }
+    order.extend(queue.into_values());
+    let mut sorted = pocs.to_vec();
+    sorted.sort_unstable();
+    if order.iter().map(|&index| pocs[index]).collect::<Vec<_>>() != sorted {
+        return Err(format!(
+            "Urutan B-frame melampaui batas antrean {} frame",
+            MAX_B_FRAME_REORDER
+        ));
+    }
+    Ok(order)
+}
+
+fn ensure_poc_after(last: &mut Option<i32>, poc: i32) -> Result<(), String> {
+    if last.is_some_and(|previous| poc <= previous) {
+        return Err("POC H.264 tidak meningkat; pairing timestamp tidak aman".into());
+    }
+    *last = Some(poc);
     Ok(())
 }
 
@@ -296,7 +389,7 @@ fn avcc_to_annex_b(
         }
         pos = end;
         let end = pos.checked_add(len).ok_or("NAL terlalu besar")?;
-        let nal = sample.get(pos..end).ok_or("NAL H.264 terpotong")?;
+        let nal = sample.get(pos..end).ok_or("Sample H.264 terpotong")?;
         out.extend_from_slice(&[0, 0, 0, 1]);
         out.extend_from_slice(nal);
         pos = end;
@@ -386,7 +479,7 @@ fn is_idr(sample: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{encoded_sample, transcode_mp4};
+    use super::{bounded_poc_order, encoded_sample, ensure_poc_after, is_idr, transcode_mp4};
     use containr::{
         edit::{EditEntry, EditList},
         mp4::{MuxOptions, Muxer, PacketIn, SampleEntrySpec, TrackSpec, VisualCodec},
@@ -407,7 +500,7 @@ mod tests {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos(),
+                .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
         let input = root.join("source.mp4");
@@ -516,6 +609,183 @@ mod tests {
         );
         drop(result);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn transcodes_synthetic_b_frames_in_presentation_order() {
+        use rusty_h264::Profile;
+        let root = std::env::temp_dir().join(format!(
+            "forging-bframe-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("bframes.mp4");
+        let output = root.join("transcoded.mp4");
+        let frames: Vec<_> = (0..9)
+            .map(|i| {
+                let mut frame = YuvFrame::black(32, 32);
+                for (x, pixel) in frame.y.iter_mut().enumerate() {
+                    *pixel = (x as u8).wrapping_add((i * 13) as u8);
+                }
+                frame
+            })
+            .collect();
+        let mut config = EncoderConfig::new(32, 32);
+        config.profile = Profile::Main;
+        config.bframes = 2;
+        config.bframes_adaptive = false;
+        let encoded = Encoder::new(config).unwrap().encode_all(&frames).unwrap();
+        let (avcc, first_sample, _) = encoded_sample(&encoded[0]).unwrap();
+        let mut decoder = rusty_h264::Decoder::new();
+        let (length_size, sps, pps) = super::parse_avcc(&avcc).unwrap();
+        let mut pocs = Vec::new();
+        for (i, bits) in encoded.iter().enumerate() {
+            decoder
+                .decode(
+                    &super::avcc_to_annex_b(
+                        &encoded_sample(bits).unwrap().1,
+                        length_size,
+                        &sps,
+                        &pps,
+                        i == 0,
+                    )
+                    .unwrap(),
+                )
+                .unwrap()
+                .unwrap();
+            pocs.push(decoder.last_poc());
+        }
+        assert!(
+            pocs.windows(2).any(|pair| pair[0] > pair[1]),
+            "fixture must contain decode/display reordering"
+        );
+        let mut display_pocs = pocs.clone();
+        display_pocs.sort_unstable();
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&input)
+            .unwrap();
+        let mut mux = Muxer::new(
+            file,
+            MuxOptions {
+                movie_timescale: 30,
+                ..MuxOptions::default()
+            },
+        )
+        .unwrap();
+        let mut spec = TrackSpec::new(
+            TrackKind::Video,
+            30,
+            SampleEntrySpec::Visual {
+                codec: VisualCodec::Avc,
+                config: avcc,
+                width: 32,
+                height: 32,
+            },
+        );
+        spec.default_duration = Some(1);
+        let id = mux.add_track(spec).unwrap();
+        let mut next_dts = 0i64;
+        let mut display_pts = 0i64;
+        let mut presentation_pts = Vec::new();
+        let mut presentation_durations = Vec::new();
+        for _ in &display_pocs {
+            presentation_pts.push(display_pts);
+            let duration = (presentation_durations.len() % 3 + 1) as u64;
+            presentation_durations.push(duration);
+            display_pts += duration as i64;
+        }
+        for (i, bits) in encoded.iter().enumerate() {
+            let sample = if i == 0 {
+                first_sample.clone()
+            } else {
+                encoded_sample(bits).unwrap().1
+            };
+            let rank = display_pocs.iter().position(|poc| *poc == pocs[i]).unwrap();
+            let duration = presentation_durations[rank];
+            mux.write_packet(
+                id,
+                &PacketIn {
+                    data: &sample,
+                    pts: presentation_pts[rank],
+                    dts: next_dts,
+                    duration: Some(duration),
+                    sync: is_idr(&sample),
+                },
+            )
+            .unwrap();
+            next_dts += duration as i64;
+        }
+        mux.finish().unwrap();
+        transcode_mp4(input.to_str().unwrap(), &output, 65, false, |_| {}).unwrap();
+        let mut result = containr::mp4::Demuxer::open_path(&output).unwrap();
+        let packets: Vec<_> = result
+            .track_packets(1)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(packets.len(), frames.len());
+        assert_eq!(
+            packets.iter().map(|p| p.pts).collect::<Vec<_>>(),
+            presentation_pts
+        );
+        assert!(packets.iter().all(|p| p.dts == Some(p.pts)));
+        assert_eq!(
+            packets
+                .iter()
+                .map(|p| p.duration.unwrap())
+                .collect::<Vec<_>>(),
+            presentation_durations
+        );
+        let (_, out_sps, out_pps) = super::parse_avcc(
+            match result.tracks()[0].sample_entries[0]
+                .codec_config
+                .as_ref()
+                .unwrap()
+            {
+                containr::CodecConfig::Avc(avcc) => avcc,
+                _ => panic!("output is not AVC"),
+            },
+        )
+        .unwrap();
+        let mut output_decoder = rusty_h264::Decoder::new();
+        for (index, packet) in packets.iter().enumerate() {
+            let data = result.read_packet(packet).unwrap();
+            assert!(output_decoder
+                .decode(&super::avcc_to_annex_b(&data, 4, &out_sps, &out_pps, index == 0).unwrap())
+                .unwrap()
+                .is_some());
+        }
+        drop(result);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bounds_poc_reorder_and_rejects_excess_depth() {
+        assert_eq!(
+            bounded_poc_order(&[0, 4, 2, 6, 8]).unwrap(),
+            [0, 2, 1, 3, 4]
+        );
+        let deep = (0..=super::MAX_B_FRAME_REORDER as i32 + 1)
+            .map(|i| if i == 0 { 0 } else { i + 1 })
+            .chain(std::iter::once(1))
+            .collect::<Vec<_>>();
+        assert!(bounded_poc_order(&deep).is_err());
+        assert!(bounded_poc_order(&[0, 2, 2]).is_err());
+    }
+
+    #[test]
+    fn rejects_non_monotonic_emitted_poc() {
+        let mut last = None;
+        ensure_poc_after(&mut last, 3).unwrap();
+        assert!(ensure_poc_after(&mut last, 2).is_err());
+        assert!(ensure_poc_after(&mut last, 3).is_err());
     }
 
     #[test]

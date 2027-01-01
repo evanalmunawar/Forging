@@ -37,6 +37,10 @@ struct Job {
 }
 
 fn process(json: &str) -> Result<String, String> {
+    process_with_progress(json, |_| {})
+}
+
+fn process_with_progress(json: &str, mut progress: impl FnMut(f64)) -> Result<String, String> {
     let job: Job = serde_json::from_str(json).map_err(|e| e.to_string())?;
     if job.kind.is_some() {
         if job.kind.as_deref() != Some("video") || job.format != "mp4" {
@@ -47,7 +51,7 @@ fn process(json: &str) -> Result<String, String> {
             let before = fs::metadata(&job.input).map_err(|e| e.to_string())?.len();
             let path = output_path(&job.input, &job.out_dir, &job.format);
             if let Err(error) =
-                video::transcode_mp4(&job.input, &path, job.quality, job.small, |_| {})
+                video::transcode_mp4(&job.input, &path, job.quality, job.small, &mut progress)
             {
                 let _ = fs::remove_file(&path);
                 return Err(error);
@@ -183,6 +187,29 @@ pub unsafe extern "C" fn forging_run(input: *const c_char) -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn forging_free(p: *mut c_char) {
     drop(CString::from_raw(p))
+}
+
+/// Progress callback used only for the duration of this synchronous call.
+pub type ForgingProgress = Option<extern "C" fn(f64)>;
+
+/// # Safety
+/// `input` must be a valid C string; `progress` must remain callable until return.
+#[no_mangle]
+pub unsafe extern "C" fn forging_run_with_progress(
+    input: *const c_char,
+    progress: ForgingProgress,
+) -> *mut c_char {
+    let json = CStr::from_ptr(input).to_string_lossy();
+    let out = std::panic::catch_unwind(|| {
+        process_with_progress(&json, |value| {
+            if let Some(callback) = progress {
+                callback(value);
+            }
+        })
+    })
+    .unwrap_or_else(|_| Err("Mesin gambar gagal memproses file".into()))
+    .unwrap_or_else(|err| serde_json::json!({ "error": err }).to_string());
+    CString::new(out).unwrap_or_default().into_raw()
 }
 
 #[cfg(all(test, any(feature = "image", feature = "video")))]

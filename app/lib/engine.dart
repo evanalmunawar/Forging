@@ -9,6 +9,11 @@ import 'package:path_provider/path_provider.dart';
 typedef _Run = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _FreeC = Void Function(Pointer<Utf8>);
 typedef _Free = void Function(Pointer<Utf8>);
+typedef _ProgressNative = Void Function(Double);
+typedef _RunProgress = Pointer<Utf8> Function(
+    Pointer<Utf8>, Pointer<NativeFunction<_ProgressNative>>);
+typedef _RunProgressDart = Pointer<Utf8> Function(
+    Pointer<Utf8>, Pointer<NativeFunction<_ProgressNative>>);
 
 Future<String> _libPath(Map<String, Object> job) async {
   final module = job['kind'] == 'video'
@@ -41,4 +46,46 @@ Future<Map<String, dynamic>> runJob(Map<String, Object> job) async {
     malloc.free(arg);
     return jsonDecode(out) as Map<String, dynamic>;
   });
+}
+
+Future<Map<String, dynamic>> runVideoJob(
+  Map<String, Object> job,
+  void Function(double) progress,
+) async {
+  final input = jsonEncode(job);
+  final path = await _libPath(job);
+  final port = ReceivePort();
+  final sendPort = port.sendPort;
+  var lastProgress = -1.0;
+  final subscription = port.listen((value) {
+    if (value is double && (value >= 1 || value - lastProgress >= 0.01)) {
+      lastProgress = value;
+      progress(value);
+    }
+  });
+  try {
+    return await Isolate.run(() {
+      final lib = DynamicLibrary.open(path);
+      final run = lib.lookupFunction<_RunProgress, _RunProgressDart>(
+          'forging_run_with_progress');
+      final free = lib.lookupFunction<_FreeC, _Free>('forging_free');
+      final callback = NativeCallable<_ProgressNative>.isolateLocal(
+          (double value) => sendPort.send(value));
+      final arg = input.toNativeUtf8();
+      try {
+        final res = run(arg, callback.nativeFunction);
+        try {
+          return jsonDecode(res.toDartString()) as Map<String, dynamic>;
+        } finally {
+          free(res);
+        }
+      } finally {
+        malloc.free(arg);
+        callback.close();
+      }
+    });
+  } finally {
+    await subscription.cancel();
+    port.close();
+  }
 }

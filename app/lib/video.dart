@@ -12,14 +12,14 @@ Future<Map<String, dynamic>> runVideo(
   void Function(double) progress,
 ) async {
   progress(0.05);
-  final result = await runJob({
+  final result = await runVideoJob({
     'kind': 'video',
     'input': input,
     'out_dir': outDir,
     'format': format,
     'quality': quality,
     'small': small,
-  });
+  }, (value) => progress(0.05 + value * 0.95));
   progress(1);
   return result;
 }
