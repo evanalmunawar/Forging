@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -48,6 +49,34 @@ Future<Map<String, dynamic>> runJob(Map<String, Object> job) async {
   });
 }
 
+void _runVideoIsolate(List<Object> args) {
+  final sendPort = args[0] as SendPort;
+  final input = args[1] as String;
+  final path = args[2] as String;
+  Pointer<Utf8>? arg;
+  NativeCallable<_ProgressNative>? callback;
+  try {
+    final lib = DynamicLibrary.open(path);
+    final run = lib.lookupFunction<_RunProgress, _RunProgressDart>(
+        'forging_run_with_progress');
+    final free = lib.lookupFunction<_FreeC, _Free>('forging_free');
+    callback = NativeCallable<_ProgressNative>.isolateLocal(
+        (double value) => sendPort.send(value));
+    arg = input.toNativeUtf8();
+    final res = run(arg, callback.nativeFunction);
+    try {
+      sendPort.send({'result': res.toDartString()});
+    } finally {
+      free(res);
+    }
+  } catch (error) {
+    sendPort.send({'error': error.toString()});
+  } finally {
+    if (arg != null) malloc.free(arg);
+    callback?.close();
+  }
+}
+
 Future<Map<String, dynamic>> runVideoJob(
   Map<String, Object> job,
   void Function(double) progress,
@@ -55,37 +84,35 @@ Future<Map<String, dynamic>> runVideoJob(
   final input = jsonEncode(job);
   final path = await _libPath(job);
   final port = ReceivePort();
-  final sendPort = port.sendPort;
+  final errors = ReceivePort();
+  final done = Completer<String>();
   var lastProgress = -1.0;
   final subscription = port.listen((value) {
     if (value is double && (value >= 1 || value - lastProgress >= 0.01)) {
       lastProgress = value;
       progress(value);
+    } else if (value is Map && !done.isCompleted) {
+      if (value['error'] case final String error) {
+        done.completeError(StateError(error));
+      } else if (value['result'] case final String result) {
+        done.complete(result);
+      }
     }
   });
+  final errorSubscription = errors.listen((value) {
+    if (!done.isCompleted) done.completeError(StateError('$value'));
+  });
   try {
-    return await Isolate.run(() {
-      final lib = DynamicLibrary.open(path);
-      final run = lib.lookupFunction<_RunProgress, _RunProgressDart>(
-          'forging_run_with_progress');
-      final free = lib.lookupFunction<_FreeC, _Free>('forging_free');
-      final callback = NativeCallable<_ProgressNative>.isolateLocal(
-          (double value) => sendPort.send(value));
-      final arg = input.toNativeUtf8();
-      try {
-        final res = run(arg, callback.nativeFunction);
-        try {
-          return jsonDecode(res.toDartString()) as Map<String, dynamic>;
-        } finally {
-          free(res);
-        }
-      } finally {
-        malloc.free(arg);
-        callback.close();
-      }
-    });
+    await Isolate.spawn<List<Object>>(
+      _runVideoIsolate,
+      [port.sendPort, input, path],
+      onError: errors.sendPort,
+    );
+    return jsonDecode(await done.future) as Map<String, dynamic>;
   } finally {
     await subscription.cancel();
+    await errorSubscription.cancel();
     port.close();
+    errors.close();
   }
 }
