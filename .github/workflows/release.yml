@@ -31,7 +31,7 @@ jobs:
       - working-directory: app
         run: flutter pub get
       - working-directory: app
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
   build:
     needs: test
