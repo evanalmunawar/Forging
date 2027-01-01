@@ -5,6 +5,7 @@ import 'engine.dart';
 import 'settings.dart';
 import 'system.dart';
 import 'video.dart';
+import 'updater.dart';
 
 const heat = [Color(0xFFB3261E), Color(0xFFFF7A1A), Color(0xFFFFD166)];
 
@@ -12,7 +13,10 @@ void main() => runApp(MaterialApp(
       title: 'Forging',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: heat[1], brightness: Brightness.dark, surface: const Color(0xFF1C2127)),
+        colorScheme: ColorScheme.fromSeed(
+            seedColor: heat[1],
+            brightness: Brightness.dark,
+            surface: const Color(0xFF1C2127)),
       ),
       home: const Home(),
     ));
@@ -41,19 +45,66 @@ class _HomeState extends State<Home> {
   var busy = false;
   var cancel = false;
 
-  List<String> get types => video ? videoTypes : pdf ? ['pdf'] : ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'];
+  @override
+  void initState() {
+    super.initState();
+    checkForUpdate();
+  }
+
+  Future<void> checkForUpdate() async {
+    final update = await checkForgingUpdate();
+    if (!mounted || update == null) return;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Update Forging tersedia'),
+        content: Text(
+            'Versi ${update.version} tersedia. Unduh dan pasang sekarang?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Nanti')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Update')),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    say('Mengunduh update Forging…');
+    try {
+      await downloadAndInstall(update);
+    } catch (e) {
+      if (mounted) say('Update gagal: $e');
+    }
+  }
+
+  List<String> get types => video
+      ? videoTypes
+      : pdf
+          ? ['pdf']
+          : ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'];
   // Di Android, file pilihan satuan hanya salinan cache, jadi aslinya tidak bisa dihapus.
   bool get canDelete => !Platform.isAndroid || fromFolder;
   String name(String path) => path.split(RegExp(r'[/\\]')).last;
 
   void use(List<String> paths, {required bool folder}) => setState(() {
-        files = paths; fromFolder = folder; results.clear(); done = 0;
+        files = paths;
+        fromFolder = folder;
+        results.clear();
+        done = 0;
         if (!canDelete) autoDelete = false;
       });
 
   Future<void> pick() async {
     final picked = await openFiles(acceptedTypeGroups: [
-      XTypeGroup(label: kind, extensions: types, mimeTypes: [video ? 'video/*' : pdf ? 'application/pdf' : 'image/*']),
+      XTypeGroup(label: kind, extensions: types, mimeTypes: [
+        video
+            ? 'video/*'
+            : pdf
+                ? 'application/pdf'
+                : 'image/*'
+      ]),
     ]);
     use([for (final f in picked) f.path], folder: false);
   }
@@ -65,7 +116,8 @@ class _HomeState extends State<Home> {
       if (dir == null) return;
       final found = [
         await for (final f in Directory(dir).list())
-          if (f is File && types.contains(f.path.split('.').last.toLowerCase())) f.path
+          if (f is File && types.contains(f.path.split('.').last.toLowerCase()))
+            f.path
       ]..sort();
       use(found, folder: true);
       if (found.isEmpty) say('Tidak ada file yang cocok di folder itu');
@@ -75,7 +127,8 @@ class _HomeState extends State<Home> {
   }
 
   void say(String text) {
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    if (mounted)
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   Future<void> start() async {
@@ -86,18 +139,32 @@ class _HomeState extends State<Home> {
         context: context,
         builder: (c) => AlertDialog(
           title: const Text('Hapus file asli?'),
-          content: Text('${files.length} file asli akan dihapus permanen setelah hasilnya tersimpan.'),
+          content: Text(
+              '${files.length} file asli akan dihapus permanen setelah hasilnya tersimpan.'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Batal')),
-            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Hapus setelah proses')),
+            TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Batal')),
+            FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('Hapus setelah proses')),
           ],
         ),
       );
       if (ok != true) return;
     }
-    final out = await resolveOutput(video ? 'Movies' : pdf ? 'Documents' : 'Pictures');
+    final out = await resolveOutput(video
+        ? 'Movies'
+        : pdf
+            ? 'Documents'
+            : 'Pictures');
     if (out == null) return;
-    setState(() { busy = true; cancel = false; done = 0; results.clear(); });
+    setState(() {
+      busy = true;
+      cancel = false;
+      done = 0;
+      results.clear();
+    });
     try {
       for (final path in List.of(files)) {
         if (cancel) break;
@@ -105,8 +172,15 @@ class _HomeState extends State<Home> {
         String line;
         try {
           final r = video
-              ? await runVideo(path, out, vformat, quality.round(), small, (p) { if (mounted) setState(() => part = p); })
-              : await runJob({'input': path, 'out_dir': out, 'format': pdf ? 'pdf' : format, 'quality': quality.round()});
+              ? await runVideo(path, out, vformat, quality.round(), small, (p) {
+                  if (mounted) setState(() => part = p);
+                })
+              : await runJob({
+                  'input': path,
+                  'out_dir': out,
+                  'format': pdf ? 'pdf' : format,
+                  'quality': quality.round()
+                });
           if (r['error'] != null) throw r['error'] as String;
           String kb(Object? n) => '${((n as int) / 1024).round()} KB';
           line = '${name(path)}: ${kb(r['before'])} menjadi ${kb(r['after'])}';
@@ -124,35 +198,134 @@ class _HomeState extends State<Home> {
       say('Gagal: $e');
     } finally {
       await stopBackground();
-      if (mounted) setState(() { busy = false; if (autoDelete) files = []; });
+      if (mounted)
+        setState(() {
+          busy = false;
+          if (autoDelete) files = [];
+        });
     }
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Forging'), actions: [
-          IconButton(icon: const Icon(Icons.settings), tooltip: 'Pengaturan', onPressed: busy ? null : () => showSettings(context)),
+          IconButton(
+              icon: const Icon(Icons.settings),
+              tooltip: 'Pengaturan',
+              onPressed: busy ? null : () => showSettings(context)),
         ]),
         body: SafeArea(
           child: ListView(padding: const EdgeInsets.all(20), children: [
+            TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: const Duration(milliseconds: 650),
+              curve: Curves.easeOutCubic,
+              builder: (context, value, child) => Transform.translate(
+                offset: Offset(0, 14 * (1 - value)),
+                child: Opacity(opacity: value, child: child),
+              ),
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 22),
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: heat[1].withOpacity(0.35)),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFF332018),
+                      Color(0xFF1B2027),
+                      Color(0xFF15191E)
+                    ],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                        color: heat[0].withOpacity(0.16),
+                        blurRadius: 26,
+                        offset: const Offset(0, 12))
+                  ],
+                ),
+                child: Row(children: [
+                  Container(
+                    width: 54,
+                    height: 54,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(17),
+                      gradient: const LinearGradient(colors: heat),
+                    ),
+                    child: const Icon(Icons.local_fire_department_rounded,
+                        color: Colors.white, size: 31),
+                  ),
+                  const SizedBox(width: 16),
+                  const Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text('FORGING',
+                            style: TextStyle(
+                                fontSize: 19,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 2.2)),
+                        SizedBox(height: 5),
+                        Text('File tools, forged locally.',
+                            style: TextStyle(color: Colors.white70)),
+                      ])),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                        color: Colors.black26,
+                        borderRadius: BorderRadius.circular(20)),
+                    child: Text(
+                        const String.fromEnvironment('FORGING_CHANNEL',
+                                defaultValue: 'stable')
+                            .toUpperCase(),
+                        style: const TextStyle(
+                            fontSize: 10,
+                            letterSpacing: 1.1,
+                            fontWeight: FontWeight.bold)),
+                  ),
+                ]),
+              ),
+            ),
             SegmentedButton<String>(
-              segments: const [ButtonSegment(value: 'gambar', label: Text('Gambar')), ButtonSegment(value: 'pdf', label: Text('PDF')), ButtonSegment(value: 'video', label: Text('Video'))],
+              segments: const [
+                ButtonSegment(value: 'gambar', label: Text('Gambar')),
+                ButtonSegment(value: 'pdf', label: Text('PDF')),
+                ButtonSegment(value: 'video', label: Text('Video'))
+              ],
               selected: {kind},
-              onSelectionChanged: busy ? null : (s) { setState(() => kind = s.first); use([], folder: false); },
+              onSelectionChanged: busy
+                  ? null
+                  : (s) {
+                      setState(() => kind = s.first);
+                      use([], folder: false);
+                    },
             ),
             const SizedBox(height: 20),
             Row(children: [
-              Expanded(child: OutlinedButton(onPressed: busy ? null : pick, child: const Text('Pilih file'))),
+              Expanded(
+                  child: OutlinedButton(
+                      onPressed: busy ? null : pick,
+                      child: const Text('Pilih file'))),
               const SizedBox(width: 12),
-              Expanded(child: OutlinedButton(onPressed: busy ? null : pickFolder, child: const Text('Pilih folder'))),
+              Expanded(
+                  child: OutlinedButton(
+                      onPressed: busy ? null : pickFolder,
+                      child: const Text('Pilih folder'))),
             ]),
             Text('${files.length} file dipilih'),
             const SizedBox(height: 20),
             if (video) ...[
               SegmentedButton<String>(
-                segments: [for (final f in videoOutputs) ButtonSegment(value: f, label: Text(f.toUpperCase()))],
+                segments: [
+                  for (final f in videoOutputs)
+                    ButtonSegment(value: f, label: Text(f.toUpperCase()))
+                ],
                 selected: {vformat},
-                onSelectionChanged: busy ? null : (s) => setState(() => vformat = s.first),
+                onSelectionChanged:
+                    busy ? null : (s) => setState(() => vformat = s.first),
               ),
               SwitchListTile(
                 title: const Text('Ukuran kecil (lebih lama)'),
@@ -160,22 +333,43 @@ class _HomeState extends State<Home> {
                 onChanged: busy ? null : (v) => setState(() => small = v),
               ),
             ],
-            if (kind == 'gambar') SegmentedButton<String>(
-              segments: [for (final f in ['jpg', 'png', 'webp']) ButtonSegment(value: f, label: Text(f.toUpperCase()))],
-              selected: {format},
-              onSelectionChanged: busy ? null : (s) => setState(() => format = s.first),
-            ),
+            if (kind == 'gambar')
+              SegmentedButton<String>(
+                segments: [
+                  for (final f in ['jpg', 'png', 'webp'])
+                    ButtonSegment(value: f, label: Text(f.toUpperCase()))
+                ],
+                selected: {format},
+                onSelectionChanged:
+                    busy ? null : (s) => setState(() => format = s.first),
+              ),
             const SizedBox(height: 20),
-            Text(lossless ? 'PNG disimpan tanpa mengurangi kualitas' : 'Kualitas ${quality.round()}'),
-            Slider(value: quality, min: 10, max: 100, onChanged: busy || lossless ? null : (v) => setState(() => quality = v)),
+            Text(lossless
+                ? 'PNG disimpan tanpa mengurangi kualitas'
+                : 'Kualitas ${quality.round()}'),
+            Slider(
+                value: quality,
+                min: 10,
+                max: 100,
+                onChanged: busy || lossless
+                    ? null
+                    : (v) => setState(() => quality = v)),
             CheckboxListTile(
               value: autoDelete,
               title: const Text('Hapus file asli setelah berhasil'),
-              subtitle: canDelete ? null : const Text('Di Android hanya untuk mode folder'),
-              onChanged: busy || !canDelete ? null : (v) => setState(() => autoDelete = v!),
+              subtitle: canDelete
+                  ? null
+                  : const Text('Di Android hanya untuk mode folder'),
+              onChanged: busy || !canDelete
+                  ? null
+                  : (v) => setState(() => autoDelete = v!),
             ),
             FilledButton(
-              onPressed: busy ? () { setState(() => cancel = true); if (video) cancelVideo(); } : files.isEmpty ? null : start,
+              onPressed: busy
+                  ? () => setState(() => cancel = true)
+                  : files.isEmpty
+                      ? null
+                      : start,
               child: Text(busy ? 'Batalkan' : 'Proses'),
             ),
             const SizedBox(height: 16),
@@ -189,7 +383,9 @@ class _HomeState extends State<Home> {
                   duration: const Duration(milliseconds: 300),
                   widthFactor: ((done + part) / files.length).clamp(0, 1),
                   heightFactor: 1,
-                  child: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: heat))),
+                  child: const DecoratedBox(
+                      decoration: BoxDecoration(
+                          gradient: LinearGradient(colors: heat))),
                 ),
               ),
               Text('$done dari ${files.length} selesai'),

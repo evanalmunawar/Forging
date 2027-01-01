@@ -1,0 +1,8 @@
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+app/build/
+app/android/
+app/linux/
+app/windows/
+native/target/

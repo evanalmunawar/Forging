@@ -5,13 +5,36 @@ on:
     branches: [main]
     paths-ignore: ['**.md']
   workflow_dispatch:
+    inputs:
+      version:
+        description: Versi stable (contoh 1.2.3)
+        type: string
+        required: true
+        default: 0.1.0
 permissions:
   contents: write
 env:
   FORGING_CHANNEL: ${{ github.event_name == 'push' && 'dev' || 'stable' }}
-  VERSION: 0.1.${{ github.run_number }}
+  VERSION: ${{ github.event_name == 'push' && format('0.1.{0}', github.run_number) || inputs.version }}
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: native}
+      - run: cargo test --manifest-path native/Cargo.toml
+      - run: cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings
+      - uses: subosito/flutter-action@v2
+        with: {channel: stable, flutter-version: 3.50.4, cache: true}
+      - working-directory: app
+        run: flutter pub get
+      - working-directory: app
+        run: flutter analyze
+
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -25,6 +48,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+      - name: Validasi versi
+        env:
+          VERSION: ${{ env.VERSION }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Versi harus format semver, misalnya 1.2.3"; exit 1; }
       - uses: subosito/flutter-action@v2
         with: {channel: stable, flutter-version: 3.50.4, cache: true}
       - run: flutter --version
@@ -54,7 +82,7 @@ jobs:
           bash scripts/setup-android.sh
           cargo install cargo-ndk --locked
           (cd native && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/android/app/src/main/jniLibs build --release)
-          (cd app && flutter build apk --release --split-per-abi --build-name "$VERSION" --build-number ${{ github.run_number }})
+          (cd app && flutter build apk --release --split-per-abi --build-name "$VERSION" --build-number ${{ github.run_number }} --dart-define=FORGING_CHANNEL="$FORGING_CHANNEL" --dart-define=FORGING_BUILD=${{ github.run_number }})
           mkdir dist
           for f in app/build/app/outputs/flutter-apk/app-*-release.apk; do
             abi=$(basename "$f" -release.apk); cp "$f" "dist/forging-${abi#app-}.apk"
@@ -90,6 +118,16 @@ jobs:
         with: {fetch-depth: 0}
       - uses: actions/download-artifact@v8
         with: {path: dist, merge-multiple: true}
+      - name: Metadata dan checksum updater
+        env:
+          BUILD: ${{ github.run_number }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          with open('dist/forging-update.json', 'w') as out:
+              json.dump({'version': os.environ['VERSION'], 'build': int(os.environ['BUILD']), 'channel': os.environ['FORGING_CHANNEL']}, out)
+          PY
+          (cd dist && sha256sum *.apk > SHA256SUMS)
       - name: Changelog dan rilis
         env:
           GH_TOKEN: ${{ github.token }}
