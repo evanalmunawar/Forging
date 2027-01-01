@@ -72,11 +72,35 @@ class _HomeState extends State<Home> {
       ),
     );
     if (accepted != true || !mounted) return;
-    say('Mengunduh update Forging…');
+    final progress = ValueNotifier<double?>(null);
+    final download = downloadAndInstall(update, onProgress: (received, total) {
+      progress.value = total > 0 ? (received / total).clamp(0.0, 1.0) : null;
+    });
+    final dialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ValueListenableBuilder<double?>(
+        valueListenable: progress,
+        builder: (context, value, _) => AlertDialog(
+          title: const Text('Mengunduh update'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(value == null
+                ? 'Mengunduh Forging…'
+                : 'Mengunduh ${(value * 100).round()}%'),
+            const SizedBox(height: 16),
+            LinearProgressIndicator(value: value),
+          ]),
+        ),
+      ),
+    );
     try {
-      await downloadAndInstall(update);
+      await download;
     } catch (e) {
       if (mounted) say('Update gagal: $e');
+    } finally {
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+      await dialog;
+      progress.dispose();
     }
   }
 

@@ -45,7 +45,8 @@ class EngineModules {
     if (await file.exists()) await file.delete();
   }
 
-  Future<void> download(EngineModule module) async {
+  Future<void> download(EngineModule module,
+      {void Function(int received, int total)? onProgress}) async {
     final platform = await _platform();
     final assetName =
         'forging-module-${module.id}-$platform.${Platform.isWindows ? 'dll' : 'so'}';
@@ -112,10 +113,14 @@ class EngineModules {
       final sink = temporary.openWrite();
       final digestSink = _DigestSink();
       final hasher = sha256.startChunkedConversion(digestSink);
+      var received = 0;
+      final total = download.contentLength;
       try {
         await for (final chunk in download) {
           sink.add(chunk);
           hasher.add(chunk);
+          received += chunk.length;
+          onProgress?.call(received, total);
         }
         hasher.close();
         await sink.flush();

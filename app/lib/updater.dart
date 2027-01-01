@@ -85,7 +85,8 @@ Future<ForgingUpdate?> checkForgingUpdate() async {
   }
 }
 
-Future<void> downloadAndInstall(ForgingUpdate update) async {
+Future<void> downloadAndInstall(ForgingUpdate update,
+    {void Function(int received, int total)? onProgress}) async {
   final client = HttpClient()..userAgent = 'Forging/$forgingBuild';
   final file = File('${Directory.systemTemp.path}/${update.name}');
   try {
@@ -96,10 +97,14 @@ Future<void> downloadAndInstall(ForgingUpdate update) async {
     final sink = file.openWrite();
     final digestSink = _DigestSink();
     final hash = sha256.startChunkedConversion(digestSink);
+    var received = 0;
+    final total = response.contentLength;
     try {
       await for (final chunk in response) {
         sink.add(chunk);
         hash.add(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total);
       }
       hash.close();
       await sink.flush();

@@ -11,6 +11,8 @@ class _ModuleManagerPageState extends State<ModuleManagerPage> {
   final manager = EngineModules();
   final installed = <EngineModule, bool>{};
   EngineModule? busy;
+  double? progress;
+  bool removing = false;
   String? error;
 
   @override
@@ -29,13 +31,19 @@ class _ModuleManagerPageState extends State<ModuleManagerPage> {
   Future<void> act(EngineModule module, bool remove) async {
     setState(() {
       busy = module;
+      progress = null;
+      removing = remove;
       error = null;
     });
     try {
       if (remove) {
         await manager.delete(module);
       } else {
-        await manager.download(module);
+        await manager.download(module, onProgress: (received, total) {
+          if (!mounted) return;
+          setState(() =>
+              progress = total > 0 ? (received / total).clamp(0.0, 1.0) : null);
+        });
       }
       await refresh();
     } catch (e) {
@@ -65,9 +73,24 @@ class _ModuleManagerPageState extends State<ModuleManagerPage> {
               Card(
                 child: ListTile(
                   title: Text(module.name.toUpperCase()),
-                  subtitle: Text(installed[module] == true
-                      ? 'Terpasang'
-                      : 'Belum terpasang'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(installed[module] == true
+                          ? 'Terpasang'
+                          : busy == module
+                              ? removing
+                                  ? 'Menghapus modul…'
+                                  : progress == null
+                                      ? 'Menyiapkan unduhan…'
+                                      : 'Mengunduh ${(progress! * 100).round()}%'
+                              : 'Belum terpasang'),
+                      if (busy == module) ...[
+                        const SizedBox(height: 8),
+                        LinearProgressIndicator(value: progress),
+                      ],
+                    ],
+                  ),
                   leading: Icon(installed[module] == true
                       ? Icons.check_circle
                       : Icons.download),

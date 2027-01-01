@@ -1,6 +1,7 @@
 use std::{collections::HashMap, fs::File, path::Path};
 
 use containr::{
+    edit::{EditEntry, EditList},
     mp4::{Demuxer, MuxOptions, Muxer, PacketIn, SampleEntrySpec, TrackSpec, VisualCodec},
     CodecConfig, Packet, Track, TrackKind,
 };
@@ -9,7 +10,7 @@ use rusty_h264::{Decoder, Encoder, EncoderConfig, Preset};
 const MAX_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Re-encodes ordinary MP4/MOV H.264 without FFmpeg, preserving compatible tracks.
-/// Inputs with B-frame timing or edit lists are refused until their timing path is tested.
+/// Inputs with B-frame timing or unsupported edit lists are refused.
 pub fn transcode_mp4(
     input: &str,
     out: &Path,
@@ -34,9 +35,7 @@ pub fn transcode_mp4(
         return Err("Hanya video dengan satu track gambar yang didukung".into());
     }
     let video_track = video_tracks[0].clone();
-    if !video_track.edit_list.is_empty() {
-        return Err("Video dengan edit list belum didukung".into());
-    }
+    validate_video_edit_list(&video_track.edit_list)?;
     let entry = video_track
         .sample_entries
         .first()
@@ -112,6 +111,11 @@ pub fn transcode_mp4(
         target,
         MuxOptions {
             faststart: true,
+            movie_timescale: if video_track.edit_list.is_empty() {
+                MuxOptions::default().movie_timescale
+            } else {
+                video_track.edit_list.movie_timescale
+            },
             ..MuxOptions::default()
         },
     )
@@ -184,6 +188,26 @@ pub fn transcode_mp4(
         progress(done as f64 / total);
     }
     mux.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn validate_video_edit_list(edit_list: &EditList) -> Result<(), String> {
+    let entries = &edit_list.entries;
+    let supported = match entries.as_slice() {
+        [] => true,
+        [media] => !media.is_empty(),
+        [empty, media] => empty.is_empty() && !media.is_empty(),
+        _ => false,
+    };
+    if (!entries.is_empty() && edit_list.movie_timescale == 0)
+        || !supported
+        || entries.iter().any(|entry| {
+            entry.media_rate != EditEntry::NORMAL_RATE
+                || (!entry.is_empty() && entry.media_time < 0)
+        })
+    {
+        return Err("Edit list video tidak didukung; hanya satu edit media normal, dengan opsi jeda kosong di awal".into());
+    }
     Ok(())
 }
 
@@ -340,6 +364,7 @@ fn is_idr(sample: &[u8]) -> bool {
 mod tests {
     use super::{encoded_sample, transcode_mp4};
     use containr::{
+        edit::{EditEntry, EditList},
         mp4::{MuxOptions, Muxer, PacketIn, SampleEntrySpec, TrackSpec, VisualCodec},
         TrackKind,
     };
@@ -351,7 +376,7 @@ mod tests {
     };
 
     #[test]
-    fn transcodes_mp4_with_simple_h264_timing() {
+    fn transcodes_mp4_with_empty_and_media_edit() {
         let root = std::env::temp_dir().join(format!(
             "forging-video-test-{}-{}",
             std::process::id(),
@@ -376,7 +401,14 @@ mod tests {
             .create_new(true)
             .open(&input)
             .unwrap();
-        let mut mux = Muxer::new(file, MuxOptions::default()).unwrap();
+        let mut mux = Muxer::new(
+            file,
+            MuxOptions {
+                movie_timescale: 30,
+                ..MuxOptions::default()
+            },
+        )
+        .unwrap();
         let mut spec = TrackSpec::new(
             TrackKind::Video,
             30,
@@ -388,6 +420,22 @@ mod tests {
             },
         );
         spec.default_duration = Some(1);
+        spec.edit_list = EditList {
+            movie_timescale: 30,
+            entries: vec![
+                EditEntry {
+                    segment_duration: 1,
+                    media_time: EditEntry::EMPTY_MEDIA_TIME,
+                    media_rate: EditEntry::NORMAL_RATE,
+                },
+                EditEntry {
+                    segment_duration: 3,
+                    media_time: 1,
+                    media_rate: EditEntry::NORMAL_RATE,
+                },
+            ],
+        };
+        let expected_edits = spec.edit_list.clone();
         let id = mux.add_track(spec).unwrap();
         for (index, bits) in encoded.iter().enumerate() {
             let (_, sample, sync) = if index == 0 {
@@ -411,7 +459,17 @@ mod tests {
         transcode_mp4(input.to_str().unwrap(), &output, 65, false, |_| {}).unwrap();
         let result = containr::mp4::Demuxer::open_path(&output).unwrap();
         assert_eq!(result.tracks().len(), 1);
-        assert_eq!(result.track_packets(1).unwrap().count(), 4);
+        assert_eq!(result.tracks()[0].edit_list, expected_edits);
+        let packets: Vec<_> = result
+            .track_packets(1)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(packets.len(), 4);
+        assert_eq!(
+            packets.iter().map(|packet| packet.pts).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
         drop(result);
         std::fs::remove_dir_all(root).unwrap();
     }
