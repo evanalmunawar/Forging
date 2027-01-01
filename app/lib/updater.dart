@@ -7,9 +7,10 @@ import 'package:flutter/services.dart';
 const _channel = MethodChannel('forging/updater');
 const _repo = 'evanalmunawar/Forging';
 const _releaseApi = 'https://api.github.com/repos/$_repo/releases?per_page=20';
-const _build = int.fromEnvironment('FORGING_BUILD', defaultValue: 0);
-const _track =
+const forgingBuild = int.fromEnvironment('FORGING_BUILD', defaultValue: 0);
+const forgingChannel =
     String.fromEnvironment('FORGING_CHANNEL', defaultValue: 'stable');
+const forgingReleaseApi = _releaseApi;
 
 class _DigestSink implements Sink<Digest> {
   Digest? value;
@@ -29,8 +30,8 @@ class ForgingUpdate {
 }
 
 Future<ForgingUpdate?> checkForgingUpdate() async {
-  if (!Platform.isAndroid || _build == 0) return null;
-  final client = HttpClient()..userAgent = 'Forging/$_build';
+  if (!Platform.isAndroid || forgingBuild == 0) return null;
+  final client = HttpClient()..userAgent = 'Forging/$forgingBuild';
   try {
     final request = await client.getUrl(Uri.parse(_releaseApi));
     request.headers
@@ -40,7 +41,9 @@ Future<ForgingUpdate?> checkForgingUpdate() async {
     final releases =
         jsonDecode(await response.transform(utf8.decoder).join()) as List;
     final release = releases.cast<Map<String, dynamic>>().firstWhere(
-          (r) => r['draft'] != true && r['prerelease'] == (_track == 'dev'),
+          (r) =>
+              r['draft'] != true &&
+              r['prerelease'] == (forgingChannel == 'dev'),
           orElse: () => <String, dynamic>{},
         );
     if (release.isEmpty) return null;
@@ -53,8 +56,8 @@ Future<ForgingUpdate?> checkForgingUpdate() async {
     if (metaResult.statusCode != HttpStatus.ok) return null;
     final info = jsonDecode(await metaResult.transform(utf8.decoder).join())
         as Map<String, dynamic>;
-    if (info['channel'] != _track || (info['build'] as int) <= _build)
-      return null;
+    if (info['channel'] != forgingChannel ||
+        (info['build'] as int) <= forgingBuild) return null;
 
     final abi = await _channel.invokeMethod<String>('abi');
     if (abi == null ||
@@ -83,7 +86,7 @@ Future<ForgingUpdate?> checkForgingUpdate() async {
 }
 
 Future<void> downloadAndInstall(ForgingUpdate update) async {
-  final client = HttpClient()..userAgent = 'Forging/$_build';
+  final client = HttpClient()..userAgent = 'Forging/$forgingBuild';
   final file = File('${Directory.systemTemp.path}/${update.name}');
   try {
     final request = await client.getUrl(update.url);

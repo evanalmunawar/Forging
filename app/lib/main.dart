@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'engine.dart';
+import 'module_manager.dart';
 import 'settings.dart';
 import 'system.dart';
 import 'video.dart';
@@ -209,6 +210,15 @@ class _HomeState extends State<Home> {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Forging'), actions: [
+          IconButton(
+              icon: const Icon(Icons.extension),
+              tooltip: 'Manajer Modul',
+              onPressed: busy
+                  ? null
+                  : () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => const ModuleManagerPage()))),
           IconButton(
               icon: const Icon(Icons.settings),
               tooltip: 'Pengaturan',

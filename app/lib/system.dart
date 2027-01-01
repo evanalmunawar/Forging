@@ -10,8 +10,11 @@ Future<bool> askStorage() async {
 }
 
 Future<String> outputDir(String folder) async {
-  final base = Platform.isAndroid ? '/storage/emulated/0' : Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME']!;
-  return (await Directory('$base/$folder/Forging').create(recursive: true)).path;
+  final base = Platform.isAndroid
+      ? '/storage/emulated/0'
+      : Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME']!;
+  return (await Directory('$base/$folder/Forging').create(recursive: true))
+      .path;
 }
 
 /// Di Android, layanan foreground menjaga proses tetap jalan saat pindah aplikasi.
@@ -22,12 +25,15 @@ Future<void> background(String text) async {
     return;
   }
   FlutterForegroundTask.init(
-    androidNotificationOptions: AndroidNotificationOptions(channelId: 'forging', channelName: 'Proses Forging'),
+    androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'forging', channelName: 'Proses Forging'),
     iosNotificationOptions: const IOSNotificationOptions(),
-    foregroundTaskOptions: ForegroundTaskOptions(eventAction: ForegroundTaskEventAction.nothing()),
+    foregroundTaskOptions:
+        ForegroundTaskOptions(eventAction: ForegroundTaskEventAction.nothing()),
   );
   await FlutterForegroundTask.requestNotificationPermission();
-  await FlutterForegroundTask.startService(notificationTitle: 'Forging', notificationText: text);
+  await FlutterForegroundTask.startService(
+      notificationTitle: 'Forging', notificationText: text);
 }
 
 Future<void> stopBackground() async {

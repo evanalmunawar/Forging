@@ -1,19 +1,26 @@
+#[cfg(feature = "image")]
 mod meta;
+#[cfg(feature = "pdf")]
 mod pdf;
+#[cfg(feature = "video")]
 mod video;
 
+#[cfg(feature = "image")]
 use image::{
     codecs::{
         jpeg::JpegEncoder,
         png::{CompressionType, FilterType, PngEncoder},
     },
-    DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage,
+    DynamicImage, Rgb, RgbImage,
 };
+#[cfg(feature = "image")]
+use image::{ImageDecoder, ImageReader};
 use serde::Deserialize;
 use std::ffi::{c_char, CStr, CString};
 use std::{fs, path::Path};
 
 /// Batas memori hasil decode supaya HP tidak kehabisan RAM.
+#[cfg(any(feature = "image", feature = "pdf"))]
 const MAX_DECODED: u64 = 384 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -24,35 +31,58 @@ struct Job {
     out_dir: String,
     format: String,
     quality: u8,
+    #[cfg(feature = "video")]
     #[serde(default)]
     small: bool,
 }
 
 fn process(json: &str) -> Result<String, String> {
     let job: Job = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    if let Some(kind) = job.kind.as_deref() {
-        if kind != "video" || job.format != "mp4" {
+    if job.kind.is_some() {
+        if job.kind.as_deref() != Some("video") || job.format != "mp4" {
             return Err("Jenis proses atau format video belum didukung".into());
         }
-        let before = fs::metadata(&job.input).map_err(|e| e.to_string())?.len();
-        let path = output_path(&job.input, &job.out_dir, &job.format);
-        if let Err(error) = video::transcode_mp4(&job.input, &path, job.quality, job.small, |_| {}) {
-            let _ = fs::remove_file(&path);
-            return Err(error);
+        #[cfg(feature = "video")]
+        {
+            let before = fs::metadata(&job.input).map_err(|e| e.to_string())?.len();
+            let path = output_path(&job.input, &job.out_dir, &job.format);
+            if let Err(error) =
+                video::transcode_mp4(&job.input, &path, job.quality, job.small, |_| {})
+            {
+                let _ = fs::remove_file(&path);
+                return Err(error);
+            }
+            let after = fs::metadata(&path).map_err(|e| e.to_string())?.len();
+            if after >= before {
+                let _ = fs::remove_file(&path);
+                return Err("Video sudah optimal, hasil kompresi tidak lebih kecil".into());
+            }
+            return Ok(
+                serde_json::json!({"path": path, "before": before, "after": after}).to_string(),
+            );
         }
-        let after = fs::metadata(&path).map_err(|e| e.to_string())?.len();
-        if after >= before {
-            let _ = fs::remove_file(&path);
-            return Err("Video sudah optimal, hasil kompresi tidak lebih kecil".into());
-        }
-        return Ok(serde_json::json!({"path": path, "before": before, "after": after}).to_string());
+        #[cfg(not(feature = "video"))]
+        return Err("Modul video tidak tersedia pada build ini".into());
     }
-    let q = job.quality.clamp(1, 100);
-    let out = if job.format == "pdf" {
-        pdf::compress(&job.input, q)?
-    } else {
-        encode(&job, q)?
-    };
+
+    if job.format == "pdf" {
+        #[cfg(feature = "pdf")]
+        return save_output(
+            &job,
+            pdf::compress(&job.input, job.quality.clamp(1, 100))?,
+            true,
+        );
+        #[cfg(not(feature = "pdf"))]
+        return Err("Modul PDF tidak tersedia pada build ini".into());
+    }
+    #[cfg(feature = "image")]
+    return save_output(&job, encode(&job, job.quality.clamp(1, 100))?, false);
+    #[cfg(not(feature = "image"))]
+    Err("Modul gambar tidak tersedia pada build ini".into())
+}
+
+#[cfg(any(feature = "image", feature = "pdf"))]
+fn save_output(job: &Job, out: Vec<u8>, _is_pdf: bool) -> Result<String, String> {
     let before = fs::metadata(&job.input).map_err(|e| e.to_string())?.len();
     let same = Path::new(&job.input)
         .extension()
@@ -60,14 +90,14 @@ fn process(json: &str) -> Result<String, String> {
     if same && out.len() as u64 >= before {
         return Err("File sudah optimal, tidak disimpan ulang".into());
     }
-
-    let out = if job.format == "pdf" {
+    #[cfg(feature = "image")]
+    let out = if _is_pdf {
         out
     } else {
         meta::finish(&job.input, out)
     };
-
-    // File asli tidak pernah ditimpa.
+    #[cfg(not(feature = "image"))]
+    let out = out;
     let path = output_path(&job.input, &job.out_dir, &job.format);
     fs::write(&path, &out).map_err(|e| e.to_string())?;
     Ok(serde_json::json!({"path": path, "before": before, "after": out.len()}).to_string())
@@ -87,6 +117,7 @@ fn output_path(input: &str, out_dir: &str, format: &str) -> std::path::PathBuf {
     path
 }
 
+#[cfg(feature = "image")]
 fn encode(job: &Job, q: u8) -> Result<Vec<u8>, String> {
     let e = |e: image::ImageError| e.to_string();
     let mut dec = ImageReader::open(&job.input)
@@ -126,6 +157,7 @@ fn encode(job: &Job, q: u8) -> Result<Vec<u8>, String> {
 }
 
 /// JPEG tidak punya transparansi: tempel ke latar putih.
+#[cfg(feature = "image")]
 fn flatten(img: &DynamicImage) -> RgbImage {
     let src = img.to_rgba8();
     RgbImage::from_fn(src.width(), src.height(), |x, y| {
@@ -153,16 +185,21 @@ pub unsafe extern "C" fn forging_free(p: *mut c_char) {
     drop(CString::from_raw(p))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "image", feature = "video")))]
 mod tests {
+    #[cfg(feature = "image")]
     use super::process;
+    #[cfg(feature = "image")]
     use image::{ImageFormat, RgbImage};
+    #[cfg(feature = "video")]
     use rusty_h264::{Decoder, Encoder, EncoderConfig, YuvFrame};
+    #[cfg(feature = "image")]
     use std::{
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
 
+    #[cfg(feature = "image")]
     #[test]
     fn converts_png_to_jpeg_without_overwriting_source() {
         let root = std::env::temp_dir().join(format!(
@@ -202,6 +239,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(feature = "video")]
     #[test]
     fn pure_rust_h264_round_trip() {
         let frame = YuvFrame::black(32, 32);

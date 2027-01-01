@@ -7,15 +7,21 @@ license = "MIT"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = ["image", "pdf", "video"]
+image = ["dep:image", "dep:webp", "dep:img-parts"]
+pdf = ["dep:image", "dep:lopdf"]
+video = ["dep:rusty_h264", "dep:containr"]
+
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
-webp = { version = "0.3", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"], optional = true }
+webp = { version = "0.3", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-lopdf = "0.36"
-img-parts = "0.4"
-rusty_h264 = "1.0.0"
-containr = { version = "0.2.0", features = ["mp4"] }
+lopdf = { version = "0.36", optional = true }
+img-parts = { version = "0.4", optional = true }
+rusty_h264 = { version = "1.0.0", optional = true }
+containr = { version = "0.2.0", features = ["mp4"], optional = true }
 
 [profile.release]
 lto = true

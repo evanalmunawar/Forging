@@ -4,7 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'system.dart';
 
-const modes = {'default': 'Default (folder Forging)', 'custom': 'Folder pilihanku', 'ask': 'Selalu tanya'};
+const modes = {
+  'default': 'Default (folder Forging)',
+  'custom': 'Folder pilihanku',
+  'ask': 'Selalu tanya'
+};
 
 /// null berarti pengguna membatalkan.
 Future<String?> resolveOutput(String folder) async {
@@ -12,7 +16,8 @@ Future<String?> resolveOutput(String folder) async {
   final mode = prefs.getString('mode');
   if (mode == 'ask') return getDirectoryPath();
   final custom = prefs.getString('dir');
-  if (mode == 'custom' && custom != null && await Directory(custom).exists()) return custom;
+  if (mode == 'custom' && custom != null && await Directory(custom).exists())
+    return custom;
   return outputDir(folder);
 }
 
@@ -22,11 +27,14 @@ Future<void> showSettings(BuildContext context) async {
   final current = prefs.getString('mode') ?? 'default';
   final mode = await showDialog<String>(
     context: context,
-    builder: (c) => SimpleDialog(title: const Text('Simpan hasil ke'), children: [
+    builder: (c) =>
+        SimpleDialog(title: const Text('Simpan hasil ke'), children: [
       for (final m in modes.entries)
         ListTile(
           title: Text(m.value),
-          subtitle: m.key == 'custom' && prefs.getString('dir') != null ? Text(prefs.getString('dir')!) : null,
+          subtitle: m.key == 'custom' && prefs.getString('dir') != null
+              ? Text(prefs.getString('dir')!)
+              : null,
           trailing: current == m.key ? const Icon(Icons.check) : null,
           onTap: () => Navigator.pop(c, m.key),
         ),
